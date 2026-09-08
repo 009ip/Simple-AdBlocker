@@ -1,12 +1,20 @@
 {
   "manifest_version": 3,
   "name": "Simple AdBlocker",
-  "version": "1.1",
-  "description": "Blocks advertisement.",
+  "version": "1.2",
+  "description": "Block annoying ads and popups across the web. Fast, lightweight, and free — upgrade to Premium anytime for advanced protection.",
   "host_permissions": [
     "https://api.groq.com/*",
     "https://firebasestorage.googleapis.com/*"
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Simple AdBlocker — Settings"
+  },
+  "permissions": ["storage"],
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

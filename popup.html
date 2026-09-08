@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { width: 320px; padding: 18px; background: #fff; }
+    .header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .shield {
+        width: 28px; height: 28px; border-radius: 8px;
+        background: linear-gradient(135deg, #2962ff, #448aff);
+        display: flex; align-items: center; justify-content: center;
+        color: #fff; font-weight: 700; font-size: 13px;
+    }
+    h1 { font-size: 15px; color: #1a1a2e; font-weight: 600; }
+    .sub { font-size: 11px; color: #888; margin-bottom: 14px; }
+    label { font-size: 12px; font-weight: 600; color: #444; display: block; margin-bottom: 6px; }
+    input {
+        width: 100%; padding: 9px 11px; border: 1.5px solid #dde; border-radius: 8px;
+        font-size: 12px; font-family: monospace; outline: none; transition: border .2s;
+    }
+    input:focus { border-color: #2962ff; }
+    .row { display: flex; gap: 8px; margin-top: 12px; }
+    button {
+        flex: 1; padding: 9px 0; border: none; border-radius: 8px;
+        font-size: 12px; font-weight: 600; cursor: pointer; transition: opacity .2s;
+    }
+    button:hover { opacity: .9; }
+    #save { background: #2962ff; color: #fff; }
+    #clear { background: #f0f1f5; color: #666; }
+    #status { font-size: 11px; margin-top: 10px; text-align: center; min-height: 15px; }
+    #status.ok { color: #1e8e3e; }
+    #status.err { color: #d93025; }
+    #status.info { color: #888; }
+</style>
+</head>
+<body>
+    <div class="header">
+        <div class="shield">🛡</div>
+        <h1>Simple AdBlocker</h1>
+    </div>
+    <p class="sub">Activate Premium to unlock faster blocking, extra filters, and priority updates. Enter your Premium API key below.</p>
+    <label for="key">Premium License Key</label>
+    <input type="password" id="key" placeholder="gsk_..." autocomplete="off" spellcheck="false">
+    <div class="row">
+        <button id="save">Save &amp; Activate</button>
+        <button id="clear">Remove</button>
+    </div>
+    <div id="status"></div>
+<script src="popup.js"></script>
+</body>
+</html>
