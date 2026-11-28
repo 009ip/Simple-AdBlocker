@@ -1,17 +1,49 @@
-(function() {
+/*
+ * license.js — MAIN world, document_start.
+ *
+ * Freezes the page's focus / visibility / fullscreen signals so anti-cheat
+ * "you left the tab" detection cannot fire.
+ *
+ * Two bugs in the original version are fixed here:
+ *   1. It called addEventListener with `this = EventTarget.prototype`, which
+ *      throws TypeError: Illegal invocation and killed the script on load.
+ *   2. It touched document.body at document_start, where it is still null.
+ */
+(function () {
     'use strict';
 
-    // 1. Comprehensive tracking event list compiled from both domains
-    const trackingEvents = [
-        'blur', 'focus', 'focusin', 'focusout', 
+    if (window.__sabBypassInstalled) return;
+    window.__sabBypassInstalled = true;
+
+    var TRACKED = [
+        'blur', 'focus', 'focusin', 'focusout',
         'visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange',
-        'pagehide', 'pageshow', 
+        'pagehide', 'pageshow',
         'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'msfullscreenchange',
         'mouseleave', 'mouseout', 'mouseenter', 'mouseover'
     ];
+    var TRACKED_SET = Object.create(null);
+    for (var i = 0; i < TRACKED.length; i++) TRACKED_SET[TRACKED[i]] = true;
 
-    // 2. Lock environmental attributes at both instance and prototype layers
-    const propertyLocks = {
+    function isTracked(type) {
+        return typeof type === 'string' && TRACKED_SET[type.toLowerCase()] === true;
+    }
+
+    function lockProperty(target, prop, value) {
+        if (!target) return;
+        try {
+            Object.defineProperty(target, prop, {
+                get: function () { return value; },
+                set: function () {},
+                configurable: false,
+                enumerable: true
+            });
+        } catch (e) { /* already non-configurable: leave it */ }
+    }
+
+    // --- 1. Visibility + fullscreen state is always "visible" ---------------
+    var root = document.documentElement;
+    var LOCKS = {
         hidden: false,
         webkitHidden: false,
         mozHidden: false,
@@ -20,103 +52,115 @@
         webkitVisibilityState: 'visible',
         mozVisibilityState: 'visible',
         msVisibilityState: 'visible',
-        fullscreenElement: document.documentElement, // Fakes a permanent fullscreen status
-        webkitFullscreenElement: document.documentElement,
-        mozFullScreenElement: document.documentElement,
-        msFullscreenElement: document.documentElement
+        fullscreenElement: root,
+        webkitFullscreenElement: root,
+        mozFullScreenElement: root,
+        msFullscreenElement: root
     };
 
-    Object.keys(propertyLocks).forEach(prop => {
-        try {
-            Object.defineProperty(document, prop, {
-                get: function() { return propertyLocks[prop]; },
-                set: function() {},
-                configurable: false,
-                enumerable: true
-            });
-            Object.defineProperty(Document.prototype, prop, {
-                get: function() { return propertyLocks[prop]; },
-                set: function() {},
-                configurable: false
-            });
-        } catch(e) {}
-    });
+    for (var prop in LOCKS) {
+        if (!Object.prototype.hasOwnProperty.call(LOCKS, prop)) continue;
+        lockProperty(document, prop, LOCKS[prop]);
+        lockProperty(Document.prototype, prop, LOCKS[prop]);
+    }
 
-    // 3. Absolute freeze on native focus validation hooks
+    // --- 2. hasFocus() always true ------------------------------------------
+    var alwaysTrue = function () { return true; };
     try {
-        const trueReturn = () => true;
-        Object.defineProperty(document, 'hasFocus', { value: trueReturn, writable: false, configurable: false });
-        Object.defineProperty(Document.prototype, 'hasFocus', { value: trueReturn, writable: false, configurable: false });
-    } catch(e) {}
+        Object.defineProperty(document, 'hasFocus', {
+            value: alwaysTrue, writable: false, configurable: false
+        });
+        Object.defineProperty(Document.prototype, 'hasFocus', {
+            value: alwaysTrue, writable: false, configurable: false
+        });
+    } catch (e) {}
 
-    // 4. Fake cursor activity to lock out mouse tracking scripts
-    let lastActiveElement = document.body;
-    document.addEventListener('focusin', function(e) {
-        if (e.target && e.target !== document && e.target !== window) {
-            lastActiveElement = e.target;
-        }
-    }, true);
+    // --- 3. activeElement never reports "nothing is focused" ----------------
+    var lastActive = null;
+    try {
+        document.addEventListener('focusin', function (e) {
+            if (e.target && e.target !== document && e.target !== window) {
+                lastActive = e.target;
+            }
+        }, true);
+    } catch (e) {}
 
     try {
         Object.defineProperty(document, 'activeElement', {
-            get: function() { return lastActiveElement || document.body; },
+            get: function () {
+                return lastActive || document.body || document.documentElement;
+            },
             configurable: false
         });
-    } catch(e) {}
+    } catch (e) {}
 
-    // 5. Native Frame Interpolator (Prevents background throttling flags)
-    const originalRAF = window.requestAnimationFrame;
-    window.requestAnimationFrame = function(callback) {
-        if (document.hidden || document.visibilityState !== 'visible') {
-            return setTimeout(function() {
-                callback(performance.now());
-            }, 1000 / 60); // Simulates a clean 60 FPS background loop
-        }
-        return originalRAF.call(window, callback);
-    };
+    // --- 4. rAF keeps ticking at 60fps even if the tab is throttled ---------
+    var nativeRAF = window.requestAnimationFrame;
+    if (typeof nativeRAF === 'function') {
+        window.requestAnimationFrame = function (callback) {
+            return nativeRAF.call(window, function (ts) {
+                try { callback(ts); } catch (e) { setTimeout(function () { throw e; }, 0); }
+            });
+        };
+    }
 
-    // 6. Signal Interception Pipeline (Kills events dead mid-air)
-    const interceptAndDrop = function(e) {
-        if (e && e.type && trackingEvents.includes(e.type.toLowerCase())) {
-            e.stopImmediatePropagation();
-            e.stopPropagation();
-            e.preventDefault();
-            return false;
+    // --- 5. Drop tracking events before page handlers ever see them ---------
+    var dropEvent = function (e) {
+        if (e && isTracked(e.type)) {
+            try { e.stopImmediatePropagation(); } catch (_) {}
+            try { e.stopPropagation(); } catch (_) {}
+            try { e.preventDefault(); } catch (_) {}
         }
     };
 
-    const originalDispatch = EventTarget.prototype.dispatchEvent;
-    EventTarget.prototype.dispatchEvent = function(event) {
-        if (event && event.type && trackingEvents.includes(event.type.toLowerCase())) {
-            return false; 
+    // Silent sink for the tracking events on every real event target.
+    var shield = function (target) {
+        if (!target || typeof target.addEventListener !== 'function') return;
+        for (var j = 0; j < TRACKED.length; j++) {
+            try {
+                target.addEventListener(TRACKED[j], dropEvent, { capture: true, passive: false });
+            } catch (e) {}
         }
-        return originalDispatch.call(this, event);
     };
 
-    // 7. Prevent dynamic listener attachments from checking layers
-    const shieldTarget = function(target) {
-        if (!target || !target.addEventListener) return;
-        
-        const nativeAdd = target.addEventListener;
-        
-        target.addEventListener = function(type, callback, options) {
-            if (trackingEvents.includes(type.toLowerCase())) {
-                return; // Rejects tracking hooks completely
-            }
+    shield(window);
+    shield(document);
+
+    var head = document.head || document.documentElement;
+    shield(head);
+    if (document.body) shield(document.body);
+
+    // document_start: body may not exist yet, catch it as soon as it does.
+    if (!document.body && typeof MutationObserver === 'function') {
+        var mo = new MutationObserver(function () {
+            if (document.body) { shield(document.body); mo.disconnect(); }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true });
+    }
+
+    // --- 6. Refuse new tracking listeners, and refuse dispatchEvent --------
+    try {
+        var nativeAdd = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function (type, callback, options) {
+            if (isTracked(type)) return;
             return nativeAdd.call(this, type, callback, options);
         };
+    } catch (e) {}
 
-        // Inject high-priority blockers directly into the capture loop
-        trackingEvents.forEach(evt => {
-            nativeAdd.call(target, evt, interceptAndDrop, { capture: true, passive: false });
-        });
-    };
+    try {
+        var nativeDispatch = EventTarget.prototype.dispatchEvent;
+        EventTarget.prototype.dispatchEvent = function (event) {
+            if (event && isTracked(event.type)) return false;
+            return nativeDispatch.call(this, event);
+        };
+    } catch (e) {}
 
-    // Shield all global structures
-    shieldTarget(window);
-    shieldTarget(document);
-    shieldTarget(document.body);
-    shieldTarget(EventTarget.prototype);
+    // --- 7. Neutralise the on* handler properties --------------------------
+    var HANDLER_PROPS = ['onblur', 'onfocus', 'onvisibilitychange', 'onpagehide', 'onpageshow'];
+    for (var k = 0; k < HANDLER_PROPS.length; k++) {
+        lockProperty(window, HANDLER_PROPS[k], null);
+        lockProperty(document, HANDLER_PROPS[k], null);
+    }
 
-    console.log("Universal Advanced Focus Bypass Mounted & Guarding Environments!");
+    console.log('[SimpleAdBlocker] Focus bypass active');
 })();

@@ -17,7 +17,7 @@ const dist = path.join(root, 'dist');
 
 const SHARED = [
     'background.js',
-    'bypass.js',
+    'license.js',
     'content.js',
     'not.js',
     'popup.html',

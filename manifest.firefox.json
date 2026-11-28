@@ -32,7 +32,7 @@
         "*://*.cazboxedu.id/*",
         "*://*.webbrowsertools.com/*"
       ],
-      "js": ["bypass.js"],
+      "js": ["license.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
