@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Simple AdBlocker",
+  "version": "1.2",
+  "description": "Block annoying ads and popups across the web. Fast, lightweight, and free — upgrade to Premium anytime for advanced protection.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "simple-adblocker@local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "host_permissions": [
+    "https://api.groq.com/*",
+    "https://firebasestorage.googleapis.com/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Simple AdBlocker — Settings"
+  },
+  "permissions": ["storage"],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.cazboxedu.id/*",
+        "*://*.webbrowsertools.com/*"
+      ],
+      "js": ["bypass.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*.cazboxedu.id/*"
+      ],
+      "js": ["content.js", "not.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
