@@ -7,7 +7,6 @@
     "https://api.groq.com/*",
     "https://firebasestorage.googleapis.com/*"
   ],
-  "minimum_chrome_version": "111",
   "background": {
     "service_worker": "background.js"
   },
@@ -27,7 +26,7 @@
         "*://*.cazboxedu.id/*",
         "*://*.webbrowsertools.com/*"
       ],
-      "js": ["license.js"],
+      "js": ["bypass.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
@@ -35,7 +34,7 @@
       "matches": [
         "*://*.cazboxedu.id/*"
       ],
-      "js": ["content.js", "not.js"],
+      "js": ["content.js"],
       "run_at": "document_idle"
     }
   ]

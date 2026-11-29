@@ -1,25 +1,15 @@
-// Model IDs live in background.js — content scripts must never hardcode a key.
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const VISION_MODEL = "qwen/qwen3.8-27b";
 const ANSWER_MODEL = "groq/compound-mini";
 
-const ext = globalThis.browser ?? globalThis.chrome;
-
-function sendMessage(msg) {
-    return new Promise((resolve, reject) => {
-        try {
-            ext.runtime.sendMessage(msg, (resp) => {
-                const err = ext.runtime.lastError;
-                if (err) return reject(new Error(err.message));
-                resolve(resp);
-            });
-        } catch (err) {
-            reject(err);
-        }
-    });
-}
+let GROQ_API_KEY = "";
 
 function getApiKey() {
     return new Promise(resolve => {
-        ext.storage.local.get(['apiKey'], (stored) => resolve(stored?.apiKey || ""));
+        chrome.storage.local.get(['apiKey'], (stored) => {
+            GROQ_API_KEY = stored.apiKey || "";
+            resolve(GROQ_API_KEY);
+        });
     });
 }
 
@@ -58,7 +48,9 @@ function downscaleAndEncode(img) {
 
 async function getImageDataUrl(img) {
     try {
-        const resp = await sendMessage({ type: 'fetchImage', url: img.src });
+        const resp = await new Promise(resolve => {
+            chrome.runtime.sendMessage({ type: 'fetchImage', url: img.src }, r => resolve(r));
+        });
         if (resp?.ok && resp.dataUrl) return resp.dataUrl;
         console.warn('[SimpleAdBlocker] Background fetch failed:', resp?.error);
     } catch (err) {
@@ -71,15 +63,26 @@ async function getImageDataUrl(img) {
     }
 }
 
-async function groqRequest(body) {
-    const resp = await sendMessage({ type: 'groq', body });
-    if (!resp) throw new Error('No response from background worker');
-    if (resp.ok) return resp.data;
-
-    const err = new Error(resp.error || 'Request failed');
-    err.code = resp.code;
-    err.status = resp.status;
-    throw err;
+async function groqRequest(body, retries = 2) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        const response = await fetch(GROQ_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${GROQ_API_KEY}`
+            },
+            body: JSON.stringify(body)
+        });
+        if (response.ok) return response.json();
+        const isRateLimit = response.status === 429;
+        const data = await response.json().catch(() => null);
+        lastErr = new Error(data?.error?.message || `HTTP ${response.status}`);
+        if (!isRateLimit) throw lastErr;
+        const waitIdx = Number(response.headers.get('retry-after')) || (attempt + 1) * 2000;
+        await new Promise(r => setTimeout(r, waitIdx));
+    }
+    throw lastErr || new Error('Rate limited');
 }
 
 async function visionExtract(dataUrl, questionText) {
@@ -88,8 +91,7 @@ async function visionExtract(dataUrl, questionText) {
         : 'Read and extract ALL text from this image. Return only the extracted content, nothing else.';
 
     const data = await groqRequest({
-        __vision: true,
-        model: 'vision',
+        model: VISION_MODEL,
         messages: [{
             role: "user",
             content: [
@@ -203,8 +205,8 @@ function deliverEssay(answerRaw) {
     console.log('[SimpleAdBlocker] Essay answer delivered');
 }
 
-document.addEventListener('mousedown', async (e) => {
-    if (![3, 4, 5].includes(e.button)) return;
+document.addEventListener('keydown', async (e) => {
+    if (!e.shiftKey || e.key !== 'S') return;
 
     const target = e.target;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
