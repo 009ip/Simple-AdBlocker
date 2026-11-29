@@ -29,6 +29,7 @@ const SHARED = [
     'not.js',
     'popup.html',
     'popup.js',
+    'debug-shift-s.js',
     'icons'
 ];
 
