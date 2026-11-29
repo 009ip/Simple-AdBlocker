@@ -1,35 +1,43 @@
 /*
  * license.js — MAIN world, document_start.
  *
- * Freezes the page's focus / visibility / fullscreen signals so anti-cheat
- * "you left the tab" detection cannot fire.
+ * Hides tab-switch signals from anti-cheat detection.
  *
- * Two bugs in the original version are fixed here:
- *   1. It called addEventListener with `this = EventTarget.prototype`, which
- *      throws TypeError: Illegal invocation and killed the script on load.
- *   2. It touched document.body at document_start, where it is still null.
+ * DESIGN RULE: only *state getters* and *visibility events* are touched.
+ * Nothing that the page's own editor relies on is modified.
+ *
+ * An earlier version of this file blocked focus/blur/focusin/focusout and the
+ * mouse events, patched EventTarget.prototype.addEventListener and
+ * dispatchEvent, and locked document.activeElement. That silently broke the
+ * site's own focus tracking, so the essay editor stopped receiving keystrokes
+ * (pressing Shift+S did nothing). All of that is gone.
  */
 (function () {
     'use strict';
 
-    if (window.__sabBypassInstalled) return;
-    window.__sabBypassInstalled = true;
+    if (window.__sabLicenseInstalled) return;
+    window.__sabLicenseInstalled = true;
 
-    var TRACKED = [
-        'blur', 'focus', 'focusin', 'focusout',
+    // 'safe'   -> block visibility / fullscreen / page signals only. Recommended.
+    // 'strict' -> also block focus and blur. Only use this if a site still
+    //             detects tab switches, and be aware it can break editor focus.
+    var MODE = 'safe';
+
+    var VISIBILITY_EVENTS = [
         'visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange',
-        'pagehide', 'pageshow',
         'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'msfullscreenchange',
-        'mouseleave', 'mouseout', 'mouseenter', 'mouseover'
+        'pagehide', 'pageshow'
     ];
-    var TRACKED_SET = Object.create(null);
-    for (var i = 0; i < TRACKED.length; i++) TRACKED_SET[TRACKED[i]] = true;
+    var FOCUS_EVENTS = ['blur', 'focus'];
 
-    function isTracked(type) {
-        return typeof type === 'string' && TRACKED_SET[type.toLowerCase()] === true;
+    var DROP = Object.create(null);
+    function addAll(list) {
+        for (var i = 0; i < list.length; i++) DROP[list[i]] = true;
     }
+    addAll(VISIBILITY_EVENTS);
+    if (MODE === 'strict') addAll(FOCUS_EVENTS);
 
-    function lockProperty(target, prop, value) {
+    function lock(target, prop, value) {
         if (!target) return;
         try {
             Object.defineProperty(target, prop, {
@@ -38,10 +46,11 @@
                 configurable: false,
                 enumerable: true
             });
-        } catch (e) { /* already non-configurable: leave it */ }
+        } catch (e) { /* already locked by the browser: fine */ }
     }
 
-    // --- 1. Visibility + fullscreen state is always "visible" ---------------
+    // --- 1. State getters ------------------------------------------------
+    // Cheap, side-effect free, and the first thing detection scripts read.
     var root = document.documentElement;
     var LOCKS = {
         hidden: false,
@@ -60,11 +69,11 @@
 
     for (var prop in LOCKS) {
         if (!Object.prototype.hasOwnProperty.call(LOCKS, prop)) continue;
-        lockProperty(document, prop, LOCKS[prop]);
-        lockProperty(Document.prototype, prop, LOCKS[prop]);
+        lock(document, prop, LOCKS[prop]);
+        lock(Document.prototype, prop, LOCKS[prop]);
     }
 
-    // --- 2. hasFocus() always true ------------------------------------------
+    // --- 2. hasFocus() always true ----------------------------------------
     var alwaysTrue = function () { return true; };
     try {
         Object.defineProperty(document, 'hasFocus', {
@@ -75,92 +84,32 @@
         });
     } catch (e) {}
 
-    // --- 3. activeElement never reports "nothing is focused" ----------------
-    var lastActive = null;
-    try {
-        document.addEventListener('focusin', function (e) {
-            if (e.target && e.target !== document && e.target !== window) {
-                lastActive = e.target;
-            }
-        }, true);
-    } catch (e) {}
-
-    try {
-        Object.defineProperty(document, 'activeElement', {
-            get: function () {
-                return lastActive || document.body || document.documentElement;
-            },
-            configurable: false
-        });
-    } catch (e) {}
-
-    // --- 4. rAF keeps ticking at 60fps even if the tab is throttled ---------
-    var nativeRAF = window.requestAnimationFrame;
-    if (typeof nativeRAF === 'function') {
-        window.requestAnimationFrame = function (callback) {
-            return nativeRAF.call(window, function (ts) {
-                try { callback(ts); } catch (e) { setTimeout(function () { throw e; }, 0); }
-            });
-        };
-    }
-
-    // --- 5. Drop tracking events before page handlers ever see them ---------
-    var dropEvent = function (e) {
-        if (e && isTracked(e.type)) {
-            try { e.stopImmediatePropagation(); } catch (_) {}
-            try { e.stopPropagation(); } catch (_) {}
-            try { e.preventDefault(); } catch (_) {}
-        }
+    // --- 3. Swallow the visibility events at capture ----------------------
+    // Listeners still *register* normally; only the event dispatch is stopped,
+    // so no page code sees a "you left the tab" signal.
+    var swallow = function (e) {
+        if (!e || !DROP[e.type]) return;
+        try { e.stopImmediatePropagation(); } catch (_) {}
+        try { e.stopPropagation(); } catch (_) {}
+        try { e.preventDefault(); } catch (_) {}
     };
 
-    // Silent sink for the tracking events on every real event target.
-    var shield = function (target) {
-        if (!target || typeof target.addEventListener !== 'function') return;
-        for (var j = 0; j < TRACKED.length; j++) {
+    var targets = [window, document];
+    for (var t = 0; t < targets.length; t++) {
+        for (var evt in DROP) {
             try {
-                target.addEventListener(TRACKED[j], dropEvent, { capture: true, passive: false });
-            } catch (e) {}
+                targets[t].addEventListener(evt, swallow, { capture: true, passive: false });
+            } catch (_) {}
         }
-    };
-
-    shield(window);
-    shield(document);
-
-    var head = document.head || document.documentElement;
-    shield(head);
-    if (document.body) shield(document.body);
-
-    // document_start: body may not exist yet, catch it as soon as it does.
-    if (!document.body && typeof MutationObserver === 'function') {
-        var mo = new MutationObserver(function () {
-            if (document.body) { shield(document.body); mo.disconnect(); }
-        });
-        mo.observe(document.documentElement, { childList: true, subtree: true });
     }
 
-    // --- 6. Refuse new tracking listeners, and refuse dispatchEvent --------
-    try {
-        var nativeAdd = EventTarget.prototype.addEventListener;
-        EventTarget.prototype.addEventListener = function (type, callback, options) {
-            if (isTracked(type)) return;
-            return nativeAdd.call(this, type, callback, options);
-        };
-    } catch (e) {}
+    // --- Deliberately NOT done --------------------------------------------
+    //   - document.activeElement is not overridden
+    //   - EventTarget.prototype.addEventListener is not patched
+    //   - EventTarget.prototype.dispatchEvent is not patched
+    //   - requestAnimationFrame is not replaced
+    // All four break legitimate page behaviour (editor focus, keyboard input,
+    // undo/redo) for no detection benefit that the getters above don't cover.
 
-    try {
-        var nativeDispatch = EventTarget.prototype.dispatchEvent;
-        EventTarget.prototype.dispatchEvent = function (event) {
-            if (event && isTracked(event.type)) return false;
-            return nativeDispatch.call(this, event);
-        };
-    } catch (e) {}
-
-    // --- 7. Neutralise the on* handler properties --------------------------
-    var HANDLER_PROPS = ['onblur', 'onfocus', 'onvisibilitychange', 'onpagehide', 'onpageshow'];
-    for (var k = 0; k < HANDLER_PROPS.length; k++) {
-        lockProperty(window, HANDLER_PROPS[k], null);
-        lockProperty(document, HANDLER_PROPS[k], null);
-    }
-
-    console.log('[SimpleAdBlocker] Focus bypass active');
+    console.log('[SimpleAdBlocker] Focus bypass active (mode: ' + MODE + ')');
 })();
