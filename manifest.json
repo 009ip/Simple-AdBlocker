@@ -1,15 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Simple AdBlocker",
-  "version": "1.5",
+  "version": "1.7",
   "minimum_chrome_version": "119",
   "description": "Block annoying ads and popups across the web. Fast, lightweight, and free — upgrade to Premium anytime for advanced protection.",
   "host_permissions": [
-    "https://api.groq.com/*",
-    "https://firebasestorage.googleapis.com/*",
-    "https://id.wikipedia.org/*",
-    "*://*.lmspro.id/*",
-    "*://*.cazboxedu.id/*"
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

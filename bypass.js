@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const SHIELD_VERSION = '1.5';
+    const SHIELD_VERSION = '1.7';
 
     if (window.__EXAM_BYPASS__) return;
     window.__EXAM_BYPASS__ = true;
@@ -164,5 +164,18 @@
         }, '*');
     }, false);
 
-    console.log(`[bypass] mounted v${SHIELD_VERSION}`);
+    // ---- Console bridge ----
+    // Page-context entry points so testing never depends on the keyboard.
+    // DevTools swallows keydown while its console has focus.
+    window.__sabDiag = function (tag) {
+        document.dispatchEvent(new CustomEvent('sab:diag', { detail: String(tag || 'console bridge') }));
+        return 'diagnostics dispatched';
+    };
+    window.__sabSolve = function () {
+        document.dispatchEvent(new CustomEvent('sab:solve'));
+        return 'solve dispatched';
+    };
+    window.__sabVersion = SHIELD_VERSION;
+
+    console.log(`[bypass] mounted v${SHIELD_VERSION} · console bridge: __sabDiag() / __sabSolve()`);
 })();

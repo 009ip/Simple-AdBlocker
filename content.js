@@ -15,6 +15,142 @@ let busy = false;
 
 const IS_TOP = (() => { try { return window.top === window; } catch (_) { return true; } })();
 
+/* ============================ LOG ============================ */
+
+const TAG = '%c[SAB]';
+const TAG_STYLE = 'color:#2962ff;font-weight:700';
+
+const log = (...a) => console.log(TAG, TAG_STYLE, ...a);
+const warn = (...a) => console.warn(TAG, TAG_STYLE, ...a);
+const fail = (...a) => console.error(TAG, TAG_STYLE, ...a);
+const traceKey = (...a) => console.debug(TAG, TAG_STYLE, ...a);
+
+function msSince(t0) {
+    return `${Math.round(performance.now() - t0)}ms`;
+}
+
+function recorder(label) {
+    const results = [];
+    const mark = (name, ok, detail = '') => {
+        results.push({ check: name, result: ok ? 'PASS' : 'FAIL', detail });
+        (ok ? log : fail)(`${ok ? 'PASS' : 'FAIL'} · ${name}${detail ? ' · ' + detail : ''}`);
+    };
+    return { label, results, mark };
+}
+
+/* ============================ HOTKEY CONFIG ============================ */
+
+// Key names are KeyboardEvent.code values, so the binding survives any layout
+// and shifted punctuation. Numpad aliases map onto the same binding.
+const DEFAULT_HOTKEY = {
+    answer: { mod: 'shift', key: 'Period' },
+    debug: { mod: 'ctrl', key: 'Period' }
+};
+
+const ALLOWED_KEYS = new Set([
+    'Period', 'Slash', 'KeyL', 'Semicolon', 'Quote',
+    'KeyP', 'BracketLeft', 'BracketRight', 'Backslash'
+]);
+
+const KEY_ALIAS = { NumpadDecimal: 'Period', NumpadSlash: 'Slash' };
+
+const KEY_LABEL = {
+    Period: '.', Slash: '/', KeyL: 'l', Semicolon: ';', Quote: "'",
+    KeyP: 'p', BracketLeft: '[', BracketRight: ']', Backslash: '\\'
+};
+
+const MOD_CODES = {
+    ctrl: ['ControlLeft', 'ControlRight'],
+    shift: ['ShiftLeft', 'ShiftRight']
+};
+
+let hotkey = {
+    answer: { ...DEFAULT_HOTKEY.answer },
+    debug: { ...DEFAULT_HOTKEY.debug },
+    strictSide: false
+};
+
+let keyTrace = true;
+let lastKey = null;
+
+const heldMods = new Map();
+
+function describeBinding(b) {
+    if (!b) return '(none)';
+    const mod = b.mod === 'ctrl' ? 'Ctrl' : 'Shift';
+    return `${hotkey.strictSide ? 'Left' : ''}${mod}+${KEY_LABEL[b.key] || b.key}`;
+}
+
+function normalizeBinding(raw, fallback) {
+    if (!raw || typeof raw !== 'object') return { ...fallback };
+    const mod = raw.mod === 'ctrl' || raw.mod === 'shift' ? raw.mod : fallback.mod;
+    const key = ALLOWED_KEYS.has(raw.key) ? raw.key : fallback.key;
+    return { mod, key };
+}
+
+function applyHotkey(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    hotkey = {
+        answer: normalizeBinding(src.answer, DEFAULT_HOTKEY.answer),
+        debug: normalizeBinding(src.debug, DEFAULT_HOTKEY.debug),
+        strictSide: !!src.strictSide
+    };
+    return hotkey;
+}
+
+function loadHotkey() {
+    return new Promise(resolve => {
+        chrome.storage.local.get(['hotkey', 'keyTrace'], s => {
+            applyHotkey(s.hotkey);
+            if (typeof s.keyTrace === 'boolean') keyTrace = s.keyTrace;
+            resolve(hotkey);
+        });
+    });
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.hotkey) {
+        applyHotkey(changes.hotkey.newValue);
+        log('hotkey config changed →', describeBinding(hotkey.answer), '/', describeBinding(hotkey.debug));
+    }
+    if (changes.keyTrace) {
+        keyTrace = !!changes.keyTrace.newValue;
+        log('key trace', keyTrace ? 'on' : 'off');
+    }
+});
+
+function sideOf(mod) {
+    const [left, right] = MOD_CODES[mod];
+    const now = performance.now();
+    for (const [code, at] of heldMods) if (now - at > 5000) heldMods.delete(code);
+    if (heldMods.has(left)) return 'left';
+    if (heldMods.has(right)) return 'right';
+    return 'unknown';
+}
+
+function matchBinding(e) {
+    const code = KEY_ALIAS[e.code] || e.code;
+
+    for (const name of ['debug', 'answer']) {
+        const b = hotkey[name];
+        if (!b || code !== b.key) continue;
+        if (e.altKey || e.metaKey) continue;
+
+        if (b.mod === 'ctrl') {
+            if (!e.ctrlKey || e.shiftKey) continue;
+        } else {
+            if (!e.shiftKey || e.ctrlKey) continue;
+        }
+
+        if (hotkey.strictSide && sideOf(b.mod) === 'right') continue;
+        return name;
+    }
+    return null;
+}
+
+/* ============================ PLUMBING ============================ */
+
 function relay(msg) {
     return new Promise(resolve => {
         chrome.runtime.sendMessage(msg, r => {
@@ -68,11 +204,14 @@ async function chatWithModels(models, messages, opts = {}) {
             body.reasoning_effort = opts.reasoning_effort || 'low';
         }
         try {
-            return { data: await chatRequest(body), model };
+            const t0 = performance.now();
+            const data = await chatRequest(body);
+            log('model ok', model, msSince(t0), 'usage:', JSON.stringify(data?.usage || null));
+            return { data, model };
         } catch (err) {
             lastErr = err;
             if (!isModelError(err)) throw err;
-            console.warn(`[SimpleAdBlocker] ${model} rejected by API, trying next`);
+            warn('model rejected, next candidate:', model, '→', err.message);
         }
     }
     throw lastErr || new Error('no model candidates');
@@ -83,133 +222,6 @@ function stripThinking(text) {
         .replace(/ thinking[\s\S]*?<\/think>/gi, '')
         .replace(/```(?:\w*)\n?([\s\S]*?)```/g, '$1')
         .trim();
-}
-
-/* ============================ HUD ============================ */
-
-let hudRoot = null;
-let hudRowsEl = null;
-let hudResults = [];
-
-function hudPost(op, data) {
-    if (IS_TOP) return;
-    try { window.top.postMessage({ type: 'sab-hud', op, ...data }, '*'); } catch (_) {}
-}
-
-function hudDestroy() {
-    if (hudRoot && hudRoot.host && hudRoot.host.isConnected) hudRoot.host.remove();
-    hudRoot = null;
-    hudRowsEl = null;
-    hudResults = [];
-}
-
-function hudMount(frameLabel) {
-    if (!IS_TOP) { hudPost('start', { from: frameLabel }); return; }
-    hudDestroy();
-
-    const host = document.createElement('div');
-    host.style.cssText = 'all:initial;position:fixed;top:12px;right:12px;z-index:2147483647;';
-    const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `
-      <style>
-        *{box-sizing:border-box;margin:0;padding:0}
-        .panel{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:#0f1419;color:#e6edf3;
-               border:1px solid #2a323c;border-radius:10px;width:372px;max-height:72vh;
-               display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(0,0,0,.5);overflow:hidden}
-        .hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;
-             background:#151c23;border-bottom:1px solid #2a323c}
-        .ttl{font-weight:700;letter-spacing:.05em;text-transform:uppercase;font-size:11px;color:#9fb3c8}
-        .x{background:none;border:0;color:#9fb3c8;font-size:16px;cursor:pointer;line-height:1;padding:0 4px}
-        .x:hover{color:#fff}
-        .meta{padding:6px 10px;color:#7d8b99;font-size:11px;border-bottom:1px solid #1c232b}
-        .meta b{color:#9fb3c8;font-weight:600}
-        .rows{overflow:auto;flex:1}
-        .row{display:flex;gap:8px;padding:4px 10px;border-bottom:1px solid #161d24;align-items:flex-start}
-        .row b{flex:0 0 11px}
-        .ok b{color:#3fb950}.no b{color:#f85149}
-        .det{color:#8b9aa8;font-size:11px;word-break:break-word}
-        .ftr{display:flex;gap:6px;padding:8px 10px;background:#151c23;border-top:1px solid #2a323c}
-        button.act{flex:1;background:#1f2933;color:#dbe6f0;border:1px solid #33404d;
-                   border-radius:6px;padding:5px;font:inherit;font-size:11px;cursor:pointer}
-        button.act:hover{background:#27333f}
-        .sum{padding:6px 10px;font-weight:700;font-size:11px}
-        .sum.good{color:#3fb950;background:#0d1f12}
-        .sum.bad{color:#f85149;background:#20100f}
-      </style>
-      <div class="panel">
-        <div class="hdr"><span class="ttl">SAB diagnostics</span><button class="x" title="close">×</button></div>
-        <div class="meta">frame <b class="fr"></b> · Shift+S answer · Shift+Alt+S diagnostics</div>
-        <div class="rows"></div>
-        <div class="sum" hidden></div>
-        <div class="ftr"><button class="act again">Run again</button><button class="act copy">Copy report</button></div>
-      </div>`;
-
-    document.documentElement.appendChild(host);
-
-    hudRoot = root;
-    hudRowsEl = root.querySelector('.rows');
-    hudResults = [];
-    root.querySelector('.fr').textContent = frameLabel;
-    root.querySelector('.x').addEventListener('click', hudDestroy);
-    root.querySelector('.again').addEventListener('click', () => { if (!busy) runDiagnostics(); });
-    root.querySelector('.copy').addEventListener('click', () => {
-        const report = {
-            url: location.href,
-            at: new Date().toISOString(),
-            runtime: chrome.runtime?.id ? 'alive' : 'dead',
-            results: hudResults
-        };
-        if (navigator.clipboard) navigator.clipboard.writeText(JSON.stringify(report, null, 2)).catch(() => {});
-    });
-}
-
-function hudRow(name, ok, detail) {
-    if (!IS_TOP) { hudPost('row', { name, ok, detail }); return; }
-    hudResults.push({ check: name, result: ok ? 'PASS' : 'FAIL', detail });
-    if (!hudRowsEl) return;
-
-    const row = document.createElement('div');
-    row.className = 'row ' + (ok ? 'ok' : 'no');
-    const mark = document.createElement('b');
-    mark.textContent = ok ? '✓' : '✗';
-    const wrap = document.createElement('div');
-    const label = document.createElement('div');
-    label.textContent = name;
-    wrap.appendChild(label);
-    if (detail) {
-        const det = document.createElement('div');
-        det.className = 'det';
-        det.textContent = detail;
-        wrap.appendChild(det);
-    }
-    row.append(mark, wrap);
-    hudRowsEl.appendChild(row);
-    hudRowsEl.scrollTop = hudRowsEl.scrollHeight;
-}
-
-function hudSummary(failed) {
-    if (!IS_TOP) { hudPost('done', { failed }); return; }
-    if (!hudRoot) return;
-    const sum = hudRoot.querySelector('.sum');
-    if (!sum) return;
-    sum.hidden = false;
-    sum.className = 'sum ' + (failed ? 'bad' : 'good');
-    sum.textContent = failed ? `${failed} CHECK(S) FAILED` : 'ALL CHECKS PASSED';
-}
-
-function trace(name, ok, detail = '') {
-    console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ' — ' + detail : ''}`);
-    hudRow(name, ok, detail);
-}
-
-if (IS_TOP) {
-    window.addEventListener('message', (e) => {
-        const d = e.data;
-        if (!d || d.type !== 'sab-hud') return;
-        if (d.op === 'start') hudMount(d.from || 'iframe');
-        else if (d.op === 'row') hudRow(d.name, d.ok, d.detail);
-        else if (d.op === 'done') hudSummary(d.failed);
-    });
 }
 
 /* ============================ CAPTURE ============================ */
@@ -244,9 +256,9 @@ async function getImageDataUrl(img) {
     try {
         const resp = await relay({ type: 'fetchImage', url: img.currentSrc || img.src });
         if (resp?.ok && resp.dataUrl) return resp.dataUrl;
-        console.warn('[SimpleAdBlocker] Background fetch failed:', resp?.error);
+        warn('background image fetch failed:', resp?.error);
     } catch (err) {
-        console.warn('[SimpleAdBlocker] Background fetch unavailable:', err.message);
+        warn('background image fetch unavailable:', err.message);
     }
     try {
         return await downscaleAndEncode(img);
@@ -280,7 +292,7 @@ async function wikiSearch(query) {
         const hits = data?.query?.search || [];
         return hits.map(h => `${h.title}: ${h.snippet.replace(/<[^>]+>/g, '')}`).join('\n');
     } catch (err) {
-        console.warn('[SimpleAdBlocker] wiki search unavailable:', err.message);
+        warn('wiki search unavailable:', err.message);
         return '';
     }
 }
@@ -330,12 +342,12 @@ function deliverMCQ(answerRaw, options) {
                 opt.label.style.border = '2px solid #2962ff';
                 opt.label.style.backgroundColor = 'rgba(41,98,255,0.08)';
             }
-            console.log(`[SimpleAdBlocker] Jawaban: ${opt.letter}. ${opt.text}`);
+            log('clicked option', `${opt.letter}.`, opt.text.slice(0, 80));
             return true;
         }
     }
 
-    console.warn('[SimpleAdBlocker] No valid option matched, raw answer:', clean);
+    warn('no option matched; raw answer:', clean);
     if (navigator.clipboard) navigator.clipboard.writeText(clean).catch(() => {});
     return false;
 }
@@ -354,7 +366,7 @@ function syncTextarea(ta, html) {
 function deliverEssay(answerRaw) {
     const clean = stripThinking(answerRaw);
     if (!clean || clean === '?') {
-        console.warn('[SimpleAdBlocker] Essay answer empty');
+        warn('essay answer empty');
         return false;
     }
 
@@ -373,7 +385,7 @@ function deliverEssay(answerRaw) {
             filled = true;
         }
     } catch (err) {
-        console.warn('[SimpleAdBlocker] Summernote API path failed:', err.message);
+        warn('summernote API path failed:', err.message);
     }
 
     if (!filled && editable) {
@@ -386,14 +398,14 @@ function deliverEssay(answerRaw) {
             editable.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
             filled = true;
         } catch (err) {
-            console.warn('[SimpleAdBlocker] Editor fill failed:', err);
+            warn('editor fill failed:', err);
         }
     }
 
     if (filled) syncTextarea(ta, html);
 
     if (navigator.clipboard) navigator.clipboard.writeText(clean).catch(() => {});
-    console.log(filled ? '[SimpleAdBlocker] Essay answer delivered' : '[SimpleAdBlocker] Essay copied to clipboard only');
+    log(filled ? 'essay written to editor' : 'essay copied to clipboard only');
     return filled;
 }
 
@@ -439,59 +451,61 @@ function makeTestImage() {
     return c.toDataURL('image/jpeg', 0.9);
 }
 
-async function runDiagnostics() {
-    if (busy) return [];
+async function runDiagnostics(trigger = 'manual') {
+    if (busy) { warn('busy, diagnostics skipped'); return []; }
     busy = true;
+    const t0 = performance.now();
+    const rec = recorder('diagnostics');
+
     try {
-        hudMount(IS_TOP ? 'top' : 'iframe');
+        console.groupCollapsed(`%c[SAB] diagnostics · ${trigger} · ${new Date().toLocaleTimeString()}`, TAG_STYLE);
 
-        const results = [];
-        const mark = (name, ok, detail = '') => {
-            results.push({ check: name, result: ok ? 'PASS' : 'FAIL', detail });
-            trace(name, ok, detail);
-        };
+        log('build', 'v1.7');
+        log('frame', IS_TOP ? 'top' : 'iframe', '|', location.href);
+        log('shield attribute', document.documentElement.getAttribute('data-sab-shield') || '(missing)');
 
-        resolvedAnswer = null;
-        resolvedVision = null;
-
-        console.log('%c[SimpleAdBlocker] DIAGNOSTICS', 'font-weight:bold;font-size:13px');
-
-        mark('Content script loaded', true, `${location.hostname}${location.pathname}`);
+        rec.mark('Content script loaded', true, `${location.hostname}${location.pathname}`);
+        rec.mark('Hotkey bindings', true, `answer = ${describeBinding(hotkey.answer)} · debug = ${describeBinding(hotkey.debug)} · strictSide = ${hotkey.strictSide}`);
+        rec.mark('Key trace', keyTrace, keyTrace ? 'on' : 'off (chrome.storage.local.set({ keyTrace: true }))');
+        rec.mark('Last keydown received', !!lastKey,
+            lastKey ? JSON.stringify(lastKey) : 'none — keystrokes typed in DevTools never reach the page; click the page first');
+        rec.mark('Console bridge', typeof window.__sabDiag !== 'undefined' || typeof window.__sabSolve !== 'undefined',
+            '__sabDiag() / __sabSolve() in the page console');
 
         const inScope = SCOPED_HOSTS.some(h => location.hostname === h || location.hostname.endsWith('.' + h));
-        mark('Page in extension scope', inScope, location.hostname || '(none)');
+        rec.mark('Page in extension scope', inScope, location.hostname || '(none)');
 
-        mark('Runtime alive', !!chrome.runtime?.id, chrome.runtime?.id ? 'ok' : 'DEAD — reload the extension');
+        rec.mark('Runtime alive', !!chrome.runtime?.id, chrome.runtime?.id ? chrome.runtime.id : 'DEAD — reload the extension');
 
         const shield = await probeShield();
-        mark('Shield alive in MAIN world', !!shield,
+        rec.mark('Shield alive in MAIN world', !!shield,
             shield
                 ? `v${shield.version} hidden=${shield.hidden} state=${shield.visibilityState} hasFocus=${shield.hasFocus} blocked=${shield.blocked}`
                 : 'no probe reply — check world:MAIN, matches, all_frames');
 
         const key = await getApiKey();
-        mark('API key stored', !!key, key ? `${key.length} chars, ${key.slice(0, 4)}…` : 'enter it in the popup');
+        rec.mark('API key stored', !!key, key ? `${key.length} chars, ${key.slice(0, 4)}…` : 'enter it in the popup');
 
         if (key) {
             let ids = new Set();
             try {
                 const listed = await resolveModels();
                 ids = listed.ids;
-                mark('Provider auth accepted', true, `${ids.size} models visible`);
+                rec.mark('Provider auth accepted', true, `${ids.size} models visible`);
+                console.log('accessible ids (first 15):', [...ids].slice(0, 15).join(', '));
             } catch (err) {
-                mark('Provider auth accepted', false, err.message);
+                rec.mark('Provider auth accepted', false, err.message);
             }
 
             if (ids.size) {
-                mark('Answer model resolved', !!resolvedAnswer,
+                rec.mark('Answer model resolved', !!resolvedAnswer,
                     resolvedAnswer || `none of: ${ANSWER_MODELS.join(' | ')}`);
-                mark('Vision model resolved', !!resolvedVision,
+                rec.mark('Vision model resolved', !!resolvedVision,
                     resolvedVision || 'none — image questions will be text-only');
-                mark('Legacy model retired (expected)', !ids.has('groq/compound-mini'), 'groq/compound-mini is gone');
-                console.log('Sample of accessible IDs:', [...ids].slice(0, 12).join(', '));
             }
 
             if (resolvedAnswer) {
+                const t = performance.now();
                 const chat = await relay({
                     type: 'apiChat',
                     body: {
@@ -502,12 +516,13 @@ async function runDiagnostics() {
                     }
                 });
                 const txt = chat.data?.choices?.[0]?.message?.content || '';
-                mark('Answer model round-trip', chat.ok && /ok/i.test(txt),
-                    chat.ok ? JSON.stringify(txt.slice(0, 40)) : chat.error);
+                log('answer round-trip raw:', JSON.stringify(txt), msSince(t), 'usage:', JSON.stringify(chat.data?.usage || null));
+                rec.mark('Answer model round-trip', chat.ok && /ok/i.test(txt),
+                    chat.ok ? `status ${chat.status}` : chat.error);
             }
 
             if (resolvedVision) {
-                const img = makeTestImage();
+                const t = performance.now();
                 const vis = await relay({
                     type: 'apiChat',
                     body: {
@@ -516,7 +531,7 @@ async function runDiagnostics() {
                             role: 'user',
                             content: [
                                 { type: 'text', text: 'What number is in this image? Reply with digits only.' },
-                                { type: 'image_url', image_url: { url: img } }
+                                { type: 'image_url', image_url: { url: makeTestImage() } }
                             ]
                         }],
                         temperature: 0,
@@ -524,115 +539,98 @@ async function runDiagnostics() {
                     }
                 });
                 const out = stripThinking(vis.data?.choices?.[0]?.message?.content || '');
-                mark('Vision round-trip (expect 42)', vis.ok && out.includes('42'),
-                    vis.ok ? JSON.stringify(out.slice(0, 40)) : vis.error);
+                log('vision round-trip raw:', JSON.stringify(out), msSince(t), 'usage:', JSON.stringify(vis.data?.usage || null));
+                rec.mark('Vision round-trip (expect 42)', vis.ok && out.includes('42'),
+                    vis.ok ? `status ${vis.status}` : vis.error);
             }
         }
 
         const wiki = await wikiSearch('Indonesia');
-        mark('Wikipedia reachable', wiki.length > 0, wiki ? `${wiki.length} chars` : 'empty — host_permissions missing?');
+        rec.mark('Wikipedia reachable', wiki.length > 0, wiki ? `${wiki.length} chars` : 'empty — host_permissions missing?');
 
-        const failed = results.filter(r => r.result === 'FAIL').length;
-        console.table(results);
-        console.log(failed
-            ? `%c${failed} CHECK(S) FAILED`
-            : '%cALL CHECKS PASSED',
-            failed ? 'color:#c00;font-weight:bold' : 'color:#0a0;font-weight:bold');
-
-        hudSummary(failed);
-        return results;
+        const failed = rec.results.filter(r => r.result === 'FAIL').length;
+        console.table(rec.results);
+        log(`finished in ${msSince(t0)} · ${failed ? failed + ' FAILED' : 'all passed'}`);
+        return rec.results;
     } finally {
+        console.groupEnd();
         busy = false;
     }
 }
 
-window.__sabDiagnostics = runDiagnostics;
-
-/* ============================ HOTKEY ============================ */
-
-async function onHotkey(e) {
-    if (e.repeat) return;
-    if (!e.shiftKey || e.ctrlKey || e.metaKey) return;
-    if (String(e.key).toLowerCase() !== 's') return;
-
-    const forceDiag = e.altKey;
-    const t = e.target;
-    const tag = t && t.tagName ? t.tagName.toLowerCase() : 'unknown';
-    const typing = t && (t.tagName === 'TEXTAREA' ||
-        (t.tagName === 'INPUT' && TEXT_INPUT_TYPES.test(t.type || '')));
-    if (typing && !forceDiag) return;
-    if (busy) return;
-
-    hudMount(IS_TOP ? 'top' : 'iframe');
-    trace('Shift+S reached the listener', true,
-        `${new Date().toLocaleTimeString()} · target <${tag}>${forceDiag ? ' · forced' : ''}`);
-
-    const soalContainer = document.querySelector('.card .dangerous-html');
-
-    if (!soalContainer || forceDiag) {
-        if (!soalContainer) trace('Question container', false, '.card .dangerous-html not found — homepage mode');
-        await runDiagnostics();
-        return;
-    }
-
-    trace('Question container', true, '.card .dangerous-html found');
-
-    const allOptions = scrapeOptions();
-    const essayEditor = getEssayEditor();
-    const isEssay = allOptions.length === 0 && !!essayEditor;
-
-    if (!allOptions.length && !essayEditor) {
-        trace('Answer targets', false, 'no options and no essay editor');
-        hudSummary(1);
-        return;
-    }
-
-    const options = isEssay
-        ? allOptions
-        : allOptions.filter(o => o.text.length > 0 && !/^(?:-+|_+|\s*)$/.test(o.text));
-
-    if (!isEssay && !options.length) {
-        trace('Options scraped', false, 'all placeholders');
-        hudSummary(1);
-        return;
-    }
-
-    trace('Answer targets', true, isEssay ? 'essay editor' : `${options.length} usable options`);
-
+async function solve() {
+    if (busy) { warn('busy, solve skipped'); return; }
     busy = true;
-    let failed = 0;
+    const t0 = performance.now();
+    const rec = recorder('solve');
+
     try {
+        console.groupCollapsed(`%c[SAB] solve · ${new Date().toLocaleTimeString()}`, TAG_STYLE);
+
+        const soalContainer = document.querySelector('.card .dangerous-html');
+        log('frame', IS_TOP ? 'top' : 'iframe', '|', location.href);
+        rec.mark('Question container', !!soalContainer, soalContainer ? '.card .dangerous-html' : 'not found');
+
+        const allOptions = scrapeOptions();
+        const essayEditor = getEssayEditor();
+        const isEssay = allOptions.length === 0 && !!essayEditor;
+
+        if (!allOptions.length && !essayEditor) {
+            rec.mark('Answer targets', false, 'no options and no essay editor');
+            return;
+        }
+
+        const options = isEssay
+            ? allOptions
+            : allOptions.filter(o => o.text.length > 0 && !/^(?:-+|_+|\s*)$/.test(o.text));
+
+        if (!isEssay && !options.length) {
+            rec.mark('Options scraped', false, 'all placeholders');
+            return;
+        }
+
+        rec.mark('Answer targets', true, isEssay ? 'essay editor' : `${options.length} usable options`);
+        if (!isEssay) console.table(options.map(o => ({ letter: o.letter, text: o.text.slice(0, 70) })));
+
         const key = await getApiKey();
         if (!key) {
-            trace('API key stored', false, 'enter it in the popup');
-            hudSummary(1);
+            rec.mark('API key stored', false, 'enter it in the popup');
             return;
         }
 
         let questionText = soalContainer.innerText?.trim() || '';
-        trace('Question text', !!questionText, `${questionText.length} chars`);
+        rec.mark('Question text', !!questionText, `${questionText.length} chars`);
+        log('question preview:', JSON.stringify(questionText.slice(0, 300)));
 
         const imgEl = soalContainer.querySelector('img');
         if (imgEl && (imgEl.currentSrc || imgEl.src)) {
+            log('image src:', (imgEl.currentSrc || imgEl.src).slice(0, 160));
             let dataUrl = null;
+            const tImg = performance.now();
             try {
                 dataUrl = await getImageDataUrl(imgEl);
-                trace('Image captured', true, `${dataUrl.length} chars`);
+                rec.mark('Image captured', true, `${dataUrl.length} chars · ${msSince(tImg)}`);
             } catch (err) {
-                trace('Image captured', false, err.message);
+                rec.mark('Image captured', false, err.message);
             }
             if (dataUrl) {
+                const tVis = performance.now();
                 try {
                     questionText = await visionExtract(dataUrl, questionText);
-                    trace('Vision extract', true, `${questionText.length} chars`);
+                    rec.mark('Vision extract', true, `${questionText.length} chars · ${msSince(tVis)}`);
+                    log('vision text:', JSON.stringify(questionText.slice(0, 400)));
                 } catch (err) {
-                    trace('Vision extract', false, err.message);
+                    rec.mark('Vision extract', false, err.message);
                 }
             }
+        } else {
+            log('no image in question');
         }
 
+        const tWiki = performance.now();
         const wikiContext = await wikiSearch(questionText);
-        trace('Reference context', wikiContext.length > 0, wikiContext ? `${wikiContext.length} chars` : 'none');
+        rec.mark('Reference context', wikiContext.length > 0, wikiContext ? `${wikiContext.length} chars · ${msSince(tWiki)}` : 'none');
+        if (wikiContext) log('reference preview:', JSON.stringify(wikiContext.slice(0, 300)));
 
         let userMsg = `Soal: ${questionText}\n`;
         if (!isEssay) {
@@ -643,44 +641,115 @@ async function onHotkey(e) {
         }
         if (wikiContext) userMsg += `\n\nReference context from encyclopedia:\n${wikiContext}`;
 
-        if (!resolvedAnswer) await resolveModels();
+        if (!resolvedAnswer) {
+            log('no cached model, resolving');
+            await resolveModels();
+        }
         if (!resolvedAnswer) throw new Error('no answer model available on this key');
 
         const answerModels = [resolvedAnswer, ...ANSWER_MODELS.filter(m => m !== resolvedAnswer)];
+        const tAns = performance.now();
         const { data, model: usedModel } = await chatWithModels(
             answerModels,
             [{ role: "user", content: userMsg }],
             { temperature: 0.2, max_tokens: 4096, reasoning_effort: 'low' }
         );
         if (usedModel !== resolvedAnswer) resolvedAnswer = usedModel;
-        trace('Model answered', true, usedModel);
 
         const msg = data.choices?.[0]?.message;
         const hasil = msg?.content || '?';
+        rec.mark('Model answered', !!hasil && hasil !== '?', `${usedModel} · ${msSince(tAns)}`);
 
+        log('raw answer:', JSON.stringify(hasil.slice(0, 600)));
+        log('usage:', JSON.stringify(data?.usage || null));
         if (msg?.executed_tools?.length) {
-            trace('Web search used', true, `${msg.executed_tools[0].search_results?.results?.length || 0} results`);
+            log('web search:', msg.executed_tools[0].search_results?.results?.length || 0, 'results');
         }
 
         if (isEssay) {
             const ok = deliverEssay(hasil);
-            trace('Delivered', ok, ok ? 'editor filled' : 'clipboard only');
-            if (!ok) failed++;
+            rec.mark('Delivered', ok, ok ? 'editor filled' : 'clipboard only');
         } else {
             const ok = deliverMCQ(hasil, options);
-            trace('Delivered', ok, ok ? 'option clicked' : `raw: ${stripThinking(hasil).slice(0, 60)}`);
-            if (!ok) failed++;
+            rec.mark('Delivered', ok, ok ? 'option clicked' : 'no match');
         }
     } catch (err) {
-        failed++;
-        trace('Fatal', false, err.message);
-        console.error('[SimpleAdBlocker]', err);
+        rec.mark('Fatal', false, err.message);
+        fail(err.stack || err);
     } finally {
+        const realFailed = rec.results.filter(r => r.result === 'FAIL').length;
+        console.table(rec.results);
+        log(`finished in ${msSince(t0)} · ${realFailed ? realFailed + ' FAILED' : 'all passed'}`);
+        console.groupEnd();
         busy = false;
-        hudSummary(failed);
     }
 }
 
-// Capture phase: the page cannot stopPropagation its way past this.
-window.addEventListener('keydown', onHotkey, true);
-console.log('[SimpleAdBlocker] hotkey armed: Shift+S (Shift+Alt+S forces diagnostics)');
+/* ============================ ENTRY ============================ */
+
+function onKeyEvent(e) {
+    // Physical modifier side, since a keydown never reports which one is held.
+    if (MOD_CODES.ctrl.includes(e.code) || MOD_CODES.shift.includes(e.code)) {
+        heldMods.set(e.code, performance.now());
+    }
+
+    lastKey = {
+        code: e.code,
+        key: e.key,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        alt: e.altKey,
+        target: e.target && e.target.tagName ? e.target.tagName.toLowerCase() : 'unknown',
+        at: new Date().toISOString()
+    };
+
+    if (keyTrace && (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) {
+        traceKey('keydown', JSON.stringify(lastKey));
+    }
+
+    if (e.repeat) return;
+
+    const match = matchBinding(e);
+    if (!match) {
+        if (keyTrace && (e.shiftKey || e.ctrlKey || e.altKey)) {
+            traceKey('no binding for', e.code, '· want', describeBinding(hotkey.answer), 'or', describeBinding(hotkey.debug));
+        }
+        return;
+    }
+
+    const t = e.target;
+    const typing = t && (t.tagName === 'TEXTAREA' ||
+        (t.tagName === 'INPUT' && TEXT_INPUT_TYPES.test(t.type || '')));
+
+    log('hotkey', describeBinding(hotkey[match]), '·', match, '· target', `<${lastKey.target}>`, '· typing', typing);
+
+    if (typing && match !== 'debug') return;
+    if (busy) { warn('busy, ignored'); return; }
+
+    if (match === 'debug' || !document.querySelector('.card .dangerous-html')) {
+        runDiagnostics(match === 'debug' ? 'debug hotkey' : 'no question on page');
+        return;
+    }
+
+    solve();
+}
+
+window.addEventListener('keydown', onKeyEvent, true);
+window.addEventListener('keyup', e => heldMods.delete(e.code), true);
+window.addEventListener('blur', () => heldMods.clear(), true);
+
+// Console bridge from the MAIN world (bypass.js) — works even when DevTools
+// has focus and eats every keystroke.
+document.addEventListener('sab:diag', (e) => {
+    runDiagnostics(String(e.detail || 'console bridge'));
+}, true);
+document.addEventListener('sab:solve', () => { solve(); }, true);
+
+loadHotkey().then(() => {
+    log('armed · answer =', describeBinding(hotkey.answer), '· debug =', describeBinding(hotkey.debug));
+    log('test without the keyboard: __sabDiag() · remap: chrome.storage.local.set({ hotkey: { answer: { mod: "ctrl", key: "Slash" }, debug: { mod: "shift", key: "Period" } } })');
+});
+
+window.__sabDiagnostics = runDiagnostics;
+window.__sabSolve = solve;
+window.__sabHotkey = () => hotkey;

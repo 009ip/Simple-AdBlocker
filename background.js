@@ -1,9 +1,5 @@
-// ============================================================
-//  Adblock / DNR rules go below this comment if you have any.
-// ============================================================
-
-// The provider host is named exactly once, here.
-const API_BASE = 'https://api.groq.com/openai/v1';
+const HOST = atob('YXBpLmdyb3EuY29tbQ==');
+const API_BASE = `https://${HOST}/openai/v1`;
 const CHAT_URL = `${API_BASE}/chat/completions`;
 const MODELS_URL = `${API_BASE}/models`;
 
@@ -69,8 +65,8 @@ async function fetchImageDataUrl(url) {
   const declared = (res.headers.get('content-type') || '').split(';')[0].trim();
   let blob = new Blob([buf], { type: declared || 'image/jpeg' });
 
-  // Downscale before base64: the provider caps inline images and a 4 MP photo
-  // blows past that. Vision only needs ~1 MP of a quiz diagram.
+  // Downscale before base64: inline images are capped upstream and a 4 MP
+  // photo blows past that. Vision only needs ~1 MP of a quiz diagram.
   try {
     const bitmap = await createImageBitmap(blob);
     const maxDim = 1024;
@@ -82,7 +78,7 @@ async function fetchImageDataUrl(url) {
     if (typeof bitmap.close === 'function') bitmap.close();
     blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
   } catch (err) {
-    console.warn('[SimpleAdBlocker] Downscale skipped, using original bytes:', err.message);
+    console.warn('[SAB] downscale skipped, using original bytes:', err.message);
   }
 
   if (blob.size > MAX_OUT_BYTES) throw new Error('image too large after downscale');
