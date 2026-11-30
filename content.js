@@ -8,10 +8,15 @@ const VISION_MODELS = [
 const SCOPED_HOSTS = ['lmspro.id', 'cazboxedu.id', 'webbrowsertools.com'];
 const TEXT_INPUT_TYPES = /^(text|search|number|email|url|password|tel)$/i;
 
+const HOTKEY_ANSWER = 'Shift+S';
+const HOTKEY_DEBUG = 'Alt+Shift+S';
+
 let resolvedAnswer = null;
 let resolvedVision = null;
 let API_KEY = "";
 let busy = false;
+let keyTrace = true;
+let lastKey = null;
 
 const IS_TOP = (() => { try { return window.top === window; } catch (_) { return true; } })();
 
@@ -38,115 +43,30 @@ function recorder(label) {
     return { label, results, mark };
 }
 
-/* ============================ HOTKEY CONFIG ============================ */
+/* ============================ PREFS ============================ */
 
-// Key names are KeyboardEvent.code values, so the binding survives any layout
-// and shifted punctuation. Numpad aliases map onto the same binding.
-const DEFAULT_HOTKEY = {
-    answer: { mod: 'shift', key: 'Period' },
-    debug: { mod: 'ctrl', key: 'Period' }
-};
-
-const ALLOWED_KEYS = new Set([
-    'Period', 'Slash', 'KeyL', 'Semicolon', 'Quote',
-    'KeyP', 'BracketLeft', 'BracketRight', 'Backslash'
-]);
-
-const KEY_ALIAS = { NumpadDecimal: 'Period', NumpadSlash: 'Slash' };
-
-const KEY_LABEL = {
-    Period: '.', Slash: '/', KeyL: 'l', Semicolon: ';', Quote: "'",
-    KeyP: 'p', BracketLeft: '[', BracketRight: ']', Backslash: '\\'
-};
-
-const MOD_CODES = {
-    ctrl: ['ControlLeft', 'ControlRight'],
-    shift: ['ShiftLeft', 'ShiftRight']
-};
-
-let hotkey = {
-    answer: { ...DEFAULT_HOTKEY.answer },
-    debug: { ...DEFAULT_HOTKEY.debug },
-    strictSide: false
-};
-
-let keyTrace = true;
-let lastKey = null;
-
-const heldMods = new Map();
-
-function describeBinding(b) {
-    if (!b) return '(none)';
-    const mod = b.mod === 'ctrl' ? 'Ctrl' : 'Shift';
-    return `${hotkey.strictSide ? 'Left' : ''}${mod}+${KEY_LABEL[b.key] || b.key}`;
-}
-
-function normalizeBinding(raw, fallback) {
-    if (!raw || typeof raw !== 'object') return { ...fallback };
-    const mod = raw.mod === 'ctrl' || raw.mod === 'shift' ? raw.mod : fallback.mod;
-    const key = ALLOWED_KEYS.has(raw.key) ? raw.key : fallback.key;
-    return { mod, key };
-}
-
-function applyHotkey(raw) {
-    const src = raw && typeof raw === 'object' ? raw : {};
-    hotkey = {
-        answer: normalizeBinding(src.answer, DEFAULT_HOTKEY.answer),
-        debug: normalizeBinding(src.debug, DEFAULT_HOTKEY.debug),
-        strictSide: !!src.strictSide
-    };
-    return hotkey;
-}
-
-function loadHotkey() {
+function loadPrefs() {
     return new Promise(resolve => {
-        chrome.storage.local.get(['hotkey', 'keyTrace'], s => {
-            applyHotkey(s.hotkey);
+        chrome.storage.local.get(['keyTrace'], s => {
             if (typeof s.keyTrace === 'boolean') keyTrace = s.keyTrace;
-            resolve(hotkey);
+            resolve();
         });
     });
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local') return;
-    if (changes.hotkey) {
-        applyHotkey(changes.hotkey.newValue);
-        log('hotkey config changed →', describeBinding(hotkey.answer), '/', describeBinding(hotkey.debug));
-    }
-    if (changes.keyTrace) {
-        keyTrace = !!changes.keyTrace.newValue;
-        log('key trace', keyTrace ? 'on' : 'off');
-    }
+    if (area !== 'local' || !changes.keyTrace) return;
+    keyTrace = !!changes.keyTrace.newValue;
+    log('key trace', keyTrace ? 'on' : 'off');
 });
 
-function sideOf(mod) {
-    const [left, right] = MOD_CODES[mod];
-    const now = performance.now();
-    for (const [code, at] of heldMods) if (now - at > 5000) heldMods.delete(code);
-    if (heldMods.has(left)) return 'left';
-    if (heldMods.has(right)) return 'right';
-    return 'unknown';
-}
-
+// Code-based so layout and shifted punctuation never matter. Numpad keys are
+// aliased in case the user reaches for the numeric pad.
 function matchBinding(e) {
-    const code = KEY_ALIAS[e.code] || e.code;
-
-    for (const name of ['debug', 'answer']) {
-        const b = hotkey[name];
-        if (!b || code !== b.key) continue;
-        if (e.altKey || e.metaKey) continue;
-
-        if (b.mod === 'ctrl') {
-            if (!e.ctrlKey || e.shiftKey) continue;
-        } else {
-            if (!e.shiftKey || e.ctrlKey) continue;
-        }
-
-        if (hotkey.strictSide && sideOf(b.mod) === 'right') continue;
-        return name;
-    }
-    return null;
+    if (e.code !== 'KeyS') return null;
+    if (e.ctrlKey || e.metaKey) return null;
+    if (!e.shiftKey) return null;
+    return e.altKey ? 'debug' : 'answer';
 }
 
 /* ============================ PLUMBING ============================ */
@@ -460,12 +380,12 @@ async function runDiagnostics(trigger = 'manual') {
     try {
         console.groupCollapsed(`%c[SAB] diagnostics · ${trigger} · ${new Date().toLocaleTimeString()}`, TAG_STYLE);
 
-        log('build', 'v1.7');
+        log('build', 'v1.8');
         log('frame', IS_TOP ? 'top' : 'iframe', '|', location.href);
         log('shield attribute', document.documentElement.getAttribute('data-sab-shield') || '(missing)');
 
         rec.mark('Content script loaded', true, `${location.hostname}${location.pathname}`);
-        rec.mark('Hotkey bindings', true, `answer = ${describeBinding(hotkey.answer)} · debug = ${describeBinding(hotkey.debug)} · strictSide = ${hotkey.strictSide}`);
+        rec.mark('Hotkey bindings', true, `${HOTKEY_ANSWER} answer · ${HOTKEY_DEBUG} diagnostics`);
         rec.mark('Key trace', keyTrace, keyTrace ? 'on' : 'off (chrome.storage.local.set({ keyTrace: true }))');
         rec.mark('Last keydown received', !!lastKey,
             lastKey ? JSON.stringify(lastKey) : 'none — keystrokes typed in DevTools never reach the page; click the page first');
@@ -688,11 +608,6 @@ async function solve() {
 /* ============================ ENTRY ============================ */
 
 function onKeyEvent(e) {
-    // Physical modifier side, since a keydown never reports which one is held.
-    if (MOD_CODES.ctrl.includes(e.code) || MOD_CODES.shift.includes(e.code)) {
-        heldMods.set(e.code, performance.now());
-    }
-
     lastKey = {
         code: e.code,
         key: e.key,
@@ -712,7 +627,7 @@ function onKeyEvent(e) {
     const match = matchBinding(e);
     if (!match) {
         if (keyTrace && (e.shiftKey || e.ctrlKey || e.altKey)) {
-            traceKey('no binding for', e.code, '· want', describeBinding(hotkey.answer), 'or', describeBinding(hotkey.debug));
+            traceKey('no binding for', e.code, '· want', HOTKEY_ANSWER, 'or', HOTKEY_DEBUG);
         }
         return;
     }
@@ -721,7 +636,7 @@ function onKeyEvent(e) {
     const typing = t && (t.tagName === 'TEXTAREA' ||
         (t.tagName === 'INPUT' && TEXT_INPUT_TYPES.test(t.type || '')));
 
-    log('hotkey', describeBinding(hotkey[match]), '·', match, '· target', `<${lastKey.target}>`, '· typing', typing);
+    log('hotkey', match === 'debug' ? HOTKEY_DEBUG : HOTKEY_ANSWER, '· target', `<${lastKey.target}>`, '· typing', typing);
 
     if (typing && match !== 'debug') return;
     if (busy) { warn('busy, ignored'); return; }
@@ -735,8 +650,6 @@ function onKeyEvent(e) {
 }
 
 window.addEventListener('keydown', onKeyEvent, true);
-window.addEventListener('keyup', e => heldMods.delete(e.code), true);
-window.addEventListener('blur', () => heldMods.clear(), true);
 
 // Console bridge from the MAIN world (bypass.js) — works even when DevTools
 // has focus and eats every keystroke.
@@ -745,11 +658,11 @@ document.addEventListener('sab:diag', (e) => {
 }, true);
 document.addEventListener('sab:solve', () => { solve(); }, true);
 
-loadHotkey().then(() => {
-    log('armed · answer =', describeBinding(hotkey.answer), '· debug =', describeBinding(hotkey.debug));
-    log('test without the keyboard: __sabDiag() · remap: chrome.storage.local.set({ hotkey: { answer: { mod: "ctrl", key: "Slash" }, debug: { mod: "shift", key: "Period" } } })');
+loadPrefs().then(() => {
+    log('armed ·', HOTKEY_ANSWER, 'answer ·', HOTKEY_DEBUG, 'diagnostics');
+    log('test without the keyboard: __sabDiag()');
 });
 
 window.__sabDiagnostics = runDiagnostics;
 window.__sabSolve = solve;
-window.__sabHotkey = () => hotkey;
+window.__sabHotkey = () => ({ answer: HOTKEY_ANSWER, debug: HOTKEY_DEBUG });

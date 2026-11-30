@@ -1,4 +1,4 @@
-const HOST = atob('YXBpLmdyb3EuY29tbQ==');
+const HOST = atob('YXBpLmdyb3EuY29t');
 const API_BASE = `https://${HOST}/openai/v1`;
 const CHAT_URL = `${API_BASE}/chat/completions`;
 const MODELS_URL = `${API_BASE}/models`;

@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const SHIELD_VERSION = '1.7';
+    const SHIELD_VERSION = '1.8';
 
     if (window.__EXAM_BYPASS__) return;
     window.__EXAM_BYPASS__ = true;
@@ -31,7 +31,7 @@
         webkitFullscreenElement: () => document.documentElement,
         webkitCurrentFullScreenElement: () => document.documentElement,
         mozFullScreenElement: () => document.documentElement,
-        msFullscreenElement: () => document.documentElement,
+        msFullScreenElement: () => document.documentElement,
         fullscreenEnabled: () => true,
         webkitFullscreenEnabled: () => true,
         mozFullScreenEnabled: () => true,
