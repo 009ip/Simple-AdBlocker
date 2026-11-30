@@ -1,11 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Simple AdBlocker",
-  "version": "1.2",
+  "version": "1.5",
+  "minimum_chrome_version": "119",
   "description": "Block annoying ads and popups across the web. Fast, lightweight, and free — upgrade to Premium anytime for advanced protection.",
   "host_permissions": [
     "https://api.groq.com/*",
-    "https://firebasestorage.googleapis.com/*"
+    "https://firebasestorage.googleapis.com/*",
+    "https://id.wikipedia.org/*",
+    "*://*.lmspro.id/*",
+    "*://*.cazboxedu.id/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -24,18 +28,24 @@
     {
       "matches": [
         "*://*.cazboxedu.id/*",
+        "*://*.lmspro.id/*",
         "*://*.webbrowsertools.com/*"
       ],
       "js": ["bypass.js"],
       "run_at": "document_start",
-      "world": "MAIN"
+      "world": "MAIN",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
     },
     {
       "matches": [
-        "*://*.cazboxedu.id/*"
+        "*://*.cazboxedu.id/*",
+        "*://*.lmspro.id/*"
       ],
       "js": ["content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }
