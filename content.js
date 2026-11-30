@@ -8,6 +8,8 @@ const VISION_MODELS = [
 const SCOPED_HOSTS = ['lmspro.id', 'cazboxedu.id', 'webbrowsertools.com'];
 const TEXT_INPUT_TYPES = /^(text|search|number|email|url|password|tel)$/i;
 
+const MULTI_HINTS = /(pilihan\s*ganda\s*kompleks|lebih\s+dari\s+satu|semua\s+jawaban\s+(yang\s+)?benar|jawaban\s+(yang\s+)?benar\s+(bisa|dapat|lebih)|pilih\s+(semua|beberapa|lebih)|pilih\s+\d+\s+jawaban|\d+\s+jawaban\s+(yang\s+)?benar)/i;
+
 const HOTKEY_ANSWER = 'Shift+S';
 const HOTKEY_DEBUG = 'Alt+Shift+S';
 
@@ -220,13 +222,17 @@ async function wikiSearch(query) {
 /* ============================ DELIVERY ============================ */
 
 function scrapeOptions() {
-    return Array.from(document.querySelectorAll('.form-check-exam-ss')).map(el => ({
-        el,
-        input: el.querySelector('input[type="radio"]'),
-        label: el.querySelector('.list-jawaban-soal'),
-        letter: el.querySelector('h6')?.innerText?.trim().replace('.', '').toUpperCase() || '',
-        text: el.querySelector('.konten-list-jawaban-soal')?.innerText?.trim() || ''
-    })).filter(o => o.letter || o.text);
+    return Array.from(document.querySelectorAll('.form-check-exam-ss')).map(el => {
+        const input = el.querySelector('input[type="radio"], input[type="checkbox"]');
+        return {
+            el,
+            input,
+            type: input ? input.type : '',
+            label: el.querySelector('.list-jawaban-soal'),
+            letter: el.querySelector('h6')?.innerText?.trim().replace('.', '').toUpperCase() || '',
+            text: el.querySelector('.konten-list-jawaban-soal')?.innerText?.trim() || ''
+        };
+    }).filter(o => o.letter || o.text);
 }
 
 function getEssayEditor() {
@@ -237,35 +243,77 @@ function isPlaceholder(text) {
     return /^(?:[-_–—.\s*]|none|n\/a|kosong|tidak ada jawaban)$/i.test(text.trim());
 }
 
-function deliverMCQ(answerRaw, options) {
+function detectMulti(options, text) {
+    if (options.some(o => o.type === 'checkbox')) return true;
+    return MULTI_HINTS.test(text || '');
+}
+
+function expectedCount(text) {
+    const m = (text || '').match(/(?:pilih|pilihlah|jawaban\s+(?:yang\s+)?benar)\D{0,24}?(\d+)/i)
+        || (text || '').match(/(\d+)\s+jawaban\s+(?:yang\s+)?benar/i);
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    return n >= 2 && n <= 8 ? n : null;
+}
+
+// Collect every valid letter. The leading run is preferred so trailing
+// explanation prose cannot inject stray letters.
+function parseLetters(raw, valid) {
+    const clean = stripThinking(raw);
+    const scan = (str) => {
+        const out = [];
+        const re = /(?:^|[^A-Za-z])([A-E])(?![A-Za-z])/g;
+        let m;
+        while ((m = re.exec(str))) {
+            const L = m[1].toUpperCase();
+            if (valid.has(L) && !out.includes(L)) out.push(L);
+        }
+        return out;
+    };
+    const lead = clean.match(/^\s*(?:jawaban\s*:?\s*)?((?:[A-E](?:\s*[,.;\-&/]|\s+dan|\s+and|\s)*)+)/i);
+    if (lead) {
+        const out = scan(lead[1]);
+        if (out.length) return out;
+    }
+    return scan(clean);
+}
+
+function highlightOption(opt) {
+    if (!opt.label) return;
+    opt.label.style.border = '2px solid #2962ff';
+    opt.label.style.backgroundColor = 'rgba(41,98,255,0.08)';
+}
+
+// Never re-click an already-checked box, otherwise a second run unchecks it.
+function commitOptions(list) {
+    for (const opt of list) {
+        if (opt.input?.checked) { highlightOption(opt); continue; }
+        try {
+            if (opt.input) opt.input.click();
+            else opt.label?.click();
+        } catch (err) {
+            try { opt.label?.click(); } catch (_) {}
+        }
+        highlightOption(opt);
+        log('clicked option', `${opt.letter}.`, opt.text.slice(0, 80));
+    }
+}
+
+function deliverMCQ(answerRaw, options, multi = false) {
     const clean = stripThinking(answerRaw);
     const valid = new Set(options.map(o => o.letter).filter(Boolean));
 
-    let letter = null;
-    const m = clean.match(/\b([A-E])\b/);
-    if (m && valid.has(m[1].toUpperCase())) letter = m[1].toUpperCase();
+    let letters = parseLetters(answerRaw, valid);
+    if (!multi) letters = letters.slice(0, 1);
 
-    for (const opt of options) {
-        if (isPlaceholder(opt.text)) continue;
-
-        const isMatch = (letter && opt.letter === letter) ||
-            (!letter && opt.text.length > 3 && clean.toLowerCase().includes(opt.text.toLowerCase()));
-
-        if (isMatch) {
-            try {
-                if (opt.input) opt.input.click();
-                else opt.label?.click();
-            } catch (err) {
-                try { opt.label?.click(); } catch (_) {}
-            }
-            if (opt.label) {
-                opt.label.style.border = '2px solid #2962ff';
-                opt.label.style.backgroundColor = 'rgba(41,98,255,0.08)';
-            }
-            log('clicked option', `${opt.letter}.`, opt.text.slice(0, 80));
-            return true;
-        }
+    if (letters.length) {
+        const picked = options.filter(o => letters.includes(o.letter));
+        if (picked.length) { commitOptions(picked); return true; }
     }
+
+    const hits = options.filter(o => !isPlaceholder(o.text) && o.text.length > 3 &&
+        clean.toLowerCase().includes(o.text.toLowerCase()));
+    if (hits.length) { commitOptions(multi ? hits : hits.slice(0, 1)); return true; }
 
     warn('no option matched; raw answer:', clean);
     if (navigator.clipboard) navigator.clipboard.writeText(clean).catch(() => {});
@@ -510,7 +558,7 @@ async function solve() {
         }
 
         rec.mark('Answer targets', true, isEssay ? 'essay editor' : `${options.length} usable options`);
-        if (!isEssay) console.table(options.map(o => ({ letter: o.letter, text: o.text.slice(0, 70) })));
+        if (!isEssay) console.table(options.map(o => ({ letter: o.letter, text: o.text.slice(0, 70), type: o.type })));
 
         const key = await getApiKey();
         if (!key) {
@@ -552,10 +600,17 @@ async function solve() {
         rec.mark('Reference context', wikiContext.length > 0, wikiContext ? `${wikiContext.length} chars · ${msSince(tWiki)}` : 'none');
         if (wikiContext) log('reference preview:', JSON.stringify(wikiContext.slice(0, 300)));
 
+        const cardText = soalContainer.closest('.card')?.innerText || '';
+        const multi = !isEssay && detectMulti(options, `${questionText}\n${cardText}`);
+        const expect = multi ? expectedCount(questionText) : null;
+        rec.mark('Answer mode', true, isEssay ? 'essay' : multi ? `multi${expect ? ` · expect ${expect}` : ''}` : 'single');
+
         let userMsg = `Soal: ${questionText}\n`;
         if (!isEssay) {
             userMsg += `\nPilihan:\n${options.map(o => `${o.letter}. ${o.text}`).join('\n')}\n`;
-            userMsg += `\nReturn ONLY the correct option letter. No explanation.`;
+            userMsg += multi
+                ? `\nSoal ini PILIHAN GANDA KOMPLEKS: lebih dari satu jawaban benar. Kembalikan HANYA huruf opsi yang benar, dipisah koma (contoh: A, C, D). Tanpa penjelasan.`
+                : `\nReturn ONLY the correct option letter. No explanation.`;
         } else {
             userMsg += `\nAnswer the essay question completely but concisely, in the same language as the question. Plain text only, no markdown. Use web search if needed for factual accuracy.`;
         }
@@ -590,8 +645,37 @@ async function solve() {
             const ok = deliverEssay(hasil);
             rec.mark('Delivered', ok, ok ? 'editor filled' : 'clipboard only');
         } else {
-            const ok = deliverMCQ(hasil, options);
-            rec.mark('Delivered', ok, ok ? 'option clicked' : 'no match');
+            let finalAnswer = hasil;
+            const validLetters = new Set(options.map(o => o.letter).filter(Boolean));
+            if (multi) {
+                const got = parseLetters(hasil, validLetters);
+                if (expect && got.length !== expect) {
+                    rec.mark('Letter count', false, `got ${got.length}, expected ${expect} — repairing`);
+                    try {
+                        const { data: fix } = await chatWithModels(answerModels, [
+                            { role: 'user', content: userMsg },
+                            { role: 'assistant', content: hasil },
+                            { role: 'user', content: `Tepat ${expect} opsi benar. Kembalikan HANYA ${expect} huruf, dipisah koma. Tanpa penjelasan.` }
+                        ], { temperature: 0, max_tokens: 256, reasoning_effort: 'none' });
+                        const fixed = fix.choices?.[0]?.message?.content || '';
+                        const fixedLetters = parseLetters(fixed, validLetters);
+                        if (fixedLetters.length) {
+                            finalAnswer = fixed;
+                            rec.mark('Repair', fixedLetters.length === expect, fixedLetters.join(','));
+                        }
+                    } catch (err) {
+                        warn('repair failed:', err.message);
+                    }
+                } else {
+                    rec.mark('Letter count', true, got.join(',') || 'none');
+                }
+            }
+            const ok = deliverMCQ(finalAnswer, options, multi);
+            rec.mark('Delivered', ok, ok ? 'option(s) clicked' : 'no match');
+            if (multi) {
+                const checked = options.filter(o => o.input?.checked).length;
+                rec.mark('Checked state', expect ? checked === expect : checked > 0, `${checked} checked`);
+            }
         }
     } catch (err) {
         rec.mark('Fatal', false, err.message);
